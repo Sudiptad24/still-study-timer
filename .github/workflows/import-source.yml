@@ -19,6 +19,7 @@ jobs:
         run: |
           unzip -q /tmp/still-source.zip -d /tmp/pkg
           cp -a /tmp/pkg/. .
+          rm -rf .github/workflows/build.yml
           git rm -q .github/workflows/import-source.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
