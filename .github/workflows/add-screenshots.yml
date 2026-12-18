@@ -1,0 +1,39 @@
+name: Add screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download screenshots
+        run: |
+          set -euo pipefail
+          mkdir -p docs/screenshots
+          fetch() {
+            local page="$1"
+            local out="$2"
+            local href
+            href=$(curl -fsSL "$page" | grep -oE 'https://tmpfiles.org/dl/[^"]+' | head -n1)
+            curl -fsSL "$href" -o "$out"
+            file "$out"
+          }
+          fetch "https://tmpfiles.org/wSALGAG17Nnl/01-focus-running.webp" docs/screenshots/01-focus-running.webp
+          fetch "https://tmpfiles.org/wLAjG4Gc7sM4/02-focus-complete.webp" docs/screenshots/02-focus-complete.webp
+          fetch "https://tmpfiles.org/wDAdGOGr72Ux/03-rhythm-week.webp" docs/screenshots/03-rhythm-week.webp
+          fetch "https://tmpfiles.org/w1AXGDGy7SLK/04-rhythm-empty.webp" docs/screenshots/04-rhythm-empty.webp
+          fetch "https://tmpfiles.org/w2AxGhGg79dC/05-settings.webp" docs/screenshots/05-settings.webp
+
+      - name: Commit screenshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          git commit -m "Add README screenshots"
+          git push
