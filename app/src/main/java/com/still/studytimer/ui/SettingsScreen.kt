@@ -1,5 +1,8 @@
 package com.still.studytimer.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +64,7 @@ import com.still.studytimer.ui.theme.Parchment
 import com.still.studytimer.ui.theme.ParchmentDeep
 import com.still.studytimer.ui.theme.SurfaceWarm
 import com.still.studytimer.ui.theme.WhiteWarm
+import java.time.LocalDate
 
 @Composable
 fun SettingsScreen(
@@ -70,11 +75,26 @@ fun SettingsScreen(
     onDailyGoal: (Int) -> Unit,
     onAutoStartNext: (Boolean) -> Unit,
     onChimeEnabled: (Boolean) -> Unit,
+    onStrictMode: (Boolean) -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit,
     onResetAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val running = state.timer.status == TimerStatus.RUNNING
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingImportUri = uri
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -178,6 +198,14 @@ fun SettingsScreen(
                         checked = state.settings.chimeEnabled,
                         onCheckedChange = onChimeEnabled
                     )
+                    SettingsDivider()
+                    ToggleRow(
+                        title = "Strict mode",
+                        description = "No pause or reset during a focus session.",
+                        checked = state.settings.strictMode,
+                        enabled = !running,
+                        onCheckedChange = onStrictMode
+                    )
                 }
             }
         }
@@ -186,75 +214,47 @@ fun SettingsScreen(
             Column {
                 Kicker("YOUR DATA")
                 Spacer(Modifier.height(10.dp))
+                WarmCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp)) {
+                    DataRow(
+                        icon = StillIcons.FileDownload,
+                        iconTint = Forest,
+                        iconBackground = Lime.copy(alpha = 0.35f),
+                        title = "Back up data",
+                        description = "Save sessions, tasks and settings to a file.",
+                        onClick = { exportLauncher.launch("still-backup-${LocalDate.now()}.json") }
+                    )
+                    SettingsDivider()
+                    DataRow(
+                        icon = StillIcons.FileUpload,
+                        iconTint = Forest,
+                        iconBackground = Lime.copy(alpha = 0.35f),
+                        title = "Import backup",
+                        description = "Restore sessions, tasks and settings from a file.",
+                        onClick = {
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                        }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 WarmCard(
                     onClick = { showResetDialog = true },
                     contentPadding = PaddingValues(18.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(CoralSoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = StillIcons.DeleteOutline,
-                                contentDescription = null,
-                                tint = Coral,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Reset all data",
-                                style = TextStyle(
-                                    fontFamily = Manrope,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
-                                    lineHeight = 20.sp
-                                ),
-                                color = Ink
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Clear sessions, tasks and preferences.",
-                                style = TextStyle(
-                                    fontFamily = Manrope,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
-                                ),
-                                color = InkMuted
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(ParchmentDeep),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = StillIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = Ink,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
+                    DataRow(
+                        icon = StillIcons.DeleteOutline,
+                        iconTint = Coral,
+                        iconBackground = CoralSoft,
+                        title = "Reset all data",
+                        description = "Clear sessions, tasks and preferences.",
+                        onClick = null
+                    )
                 }
             }
         }
 
         item(key = "footer") {
             Text(
-                text = "Still · Version 1.0",
+                text = "Still · Version 1.1",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp),
@@ -268,6 +268,75 @@ fun SettingsScreen(
                 textAlign = TextAlign.Center
             )
         }
+    }
+
+    val importUri = pendingImportUri
+    if (importUri != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            containerColor = SurfaceWarm,
+            shape = RoundedCornerShape(30.dp),
+            title = {
+                Text(
+                    text = "Import this backup?",
+                    style = TextStyle(
+                        fontFamily = Fraunces,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 24.sp,
+                        lineHeight = 29.sp
+                    ),
+                    color = Ink
+                )
+            },
+            text = {
+                Text(
+                    text = "This replaces your sessions, tasks and settings with the backup file. The timer stops. It cannot be undone.",
+                    style = TextStyle(
+                        fontFamily = Manrope,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp
+                    ),
+                    color = InkMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportBackup(importUri)
+                        pendingImportUri = null
+                    },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Forest,
+                        contentColor = WhiteWarm
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Import backup",
+                        style = TextStyle(
+                            fontFamily = Manrope,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) {
+                    Text(
+                        text = "Cancel",
+                        style = TextStyle(
+                            fontFamily = Manrope,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp
+                        ),
+                        color = Forest
+                    )
+                }
+            }
+        )
     }
 
     if (showResetDialog) {
@@ -336,6 +405,86 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun DataRow(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBackground: Color,
+    title: String,
+    description: String,
+    onClick: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(iconBackground),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = TextStyle(
+                    fontFamily = Manrope,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp
+                ),
+                color = Ink
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = description,
+                style = TextStyle(
+                    fontFamily = Manrope,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                ),
+                color = InkMuted
+            )
+        }
+        if (onClick != null) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(ParchmentDeep),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = StillIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = Ink,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
     }
 }
 
@@ -451,6 +600,7 @@ private fun ToggleRow(
     title: String,
     description: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -485,6 +635,7 @@ private fun ToggleRow(
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             modifier = Modifier.semantics { contentDescription = title },
             colors = SwitchDefaults.colors(
