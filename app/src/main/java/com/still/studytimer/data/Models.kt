@@ -10,6 +10,11 @@ enum class TimerStatus {
     IDLE, RUNNING, PAUSED, COMPLETED
 }
 
+object FocusTags {
+    const val DEFAULT = "General"
+    val PRESETS = listOf("General", "Theory", "Practice", "Reading", "Review")
+}
+
 data class TimerState(
     val mode: TimerMode = TimerMode.FOCUS,
     val status: TimerStatus = TimerStatus.IDLE,
@@ -28,7 +33,8 @@ data class TaskItem(
 data class FocusSession(
     val id: Long,
     val completedAt: Long,
-    val minutes: Int
+    val minutes: Int,
+    val tag: String = FocusTags.DEFAULT
 )
 
 data class StudySettings(
@@ -37,7 +43,8 @@ data class StudySettings(
     val longBreakMinutes: Int = 15,
     val dailyGoalSessions: Int = 4,
     val autoStartNext: Boolean = false,
-    val chimeEnabled: Boolean = true
+    val chimeEnabled: Boolean = true,
+    val strictMode: Boolean = false
 ) {
     fun durationMinutes(mode: TimerMode): Int = when (mode) {
         TimerMode.FOCUS -> focusMinutes
@@ -51,5 +58,6 @@ data class AppState(
     val settings: StudySettings = StudySettings(),
     val tasks: List<TaskItem> = emptyList(),
     val sessions: List<FocusSession> = emptyList(),
-    val activeTaskId: Long? = null
+    val activeTaskId: Long? = null,
+    val focusTag: String = FocusTags.DEFAULT
 )

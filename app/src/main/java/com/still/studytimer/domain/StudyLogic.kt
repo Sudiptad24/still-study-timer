@@ -1,7 +1,11 @@
 package com.still.studytimer.domain
 
 import com.still.studytimer.data.FocusSession
+import com.still.studytimer.data.FocusTags
+import com.still.studytimer.data.StudySettings
 import com.still.studytimer.data.TimerMode
+import com.still.studytimer.data.TimerState
+import com.still.studytimer.data.TimerStatus
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -9,6 +13,12 @@ import java.util.Locale
 
 data class DayFocus(
     val date: LocalDate,
+    val minutes: Int,
+    val sessions: Int
+)
+
+data class TagFocus(
+    val tag: String,
     val minutes: Int,
     val sessions: Int
 )
@@ -81,6 +91,28 @@ object StudyLogic {
         }
         return streak
     }
+
+    fun tagSummary(
+        sessions: List<FocusSession>,
+        today: LocalDate,
+        zone: ZoneId
+    ): List<TagFocus> {
+        val start = today.minusDays(6)
+        return sessions
+            .filter { sessionDate(it, zone) in start..today }
+            .groupBy { it.tag.trim().ifEmpty { FocusTags.DEFAULT } }
+            .map { (tag, items) ->
+                TagFocus(
+                    tag = tag,
+                    minutes = items.sumOf { it.minutes.coerceAtLeast(0) },
+                    sessions = items.size
+                )
+            }
+            .sortedWith(compareByDescending<TagFocus> { it.minutes }.thenBy { it.tag })
+    }
+
+    fun isStrictLocked(timer: TimerState, settings: StudySettings): Boolean =
+        settings.strictMode && timer.mode == TimerMode.FOCUS && timer.status == TimerStatus.RUNNING
 
     fun nextModeAfter(mode: TimerMode, completedFocusSessionsToday: Int): TimerMode = when (mode) {
         TimerMode.FOCUS -> {

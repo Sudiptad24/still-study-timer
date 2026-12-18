@@ -24,6 +24,21 @@ class StudyStore(context: Context) {
         return runCatching { decode(JSONObject(raw)) }.getOrNull()
     }
 
+    fun encodeBackup(state: AppState): String = JSONObject().apply {
+        put("app", BACKUP_APP)
+        put("format", BACKUP_FORMAT)
+        put("exportedAt", System.currentTimeMillis())
+        put("data", encode(state))
+    }.toString()
+
+    fun decodeBackup(raw: String): AppState? {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (root.optString("app") != BACKUP_APP) return null
+        if (root.optInt("format", 0) != BACKUP_FORMAT) return null
+        val data = root.optJSONObject("data") ?: return null
+        return runCatching { decode(data) }.getOrNull()
+    }
+
     private fun encode(state: AppState): JSONObject = JSONObject().apply {
         put("version", 1)
         put("timer", JSONObject().apply {
@@ -40,8 +55,10 @@ class StudyStore(context: Context) {
             put("dailyGoalSessions", state.settings.dailyGoalSessions)
             put("autoStartNext", state.settings.autoStartNext)
             put("chimeEnabled", state.settings.chimeEnabled)
+            put("strictMode", state.settings.strictMode)
         })
         put("activeTaskId", state.activeTaskId ?: JSONObject.NULL)
+        put("focusTag", state.focusTag)
         put("tasks", JSONArray().apply {
             state.tasks.forEach { task ->
                 put(JSONObject().apply {
@@ -58,6 +75,7 @@ class StudyStore(context: Context) {
                     put("id", session.id)
                     put("completedAt", session.completedAt)
                     put("minutes", session.minutes)
+                    put("tag", session.tag)
                 })
             }
         })
@@ -85,7 +103,8 @@ class StudyStore(context: Context) {
             longBreakMinutes = settingsJson.optInt("longBreakMinutes", 15).coerceIn(10, 30),
             dailyGoalSessions = settingsJson.optInt("dailyGoalSessions", 4).coerceIn(2, 8),
             autoStartNext = settingsJson.optBoolean("autoStartNext", false),
-            chimeEnabled = settingsJson.optBoolean("chimeEnabled", true)
+            chimeEnabled = settingsJson.optBoolean("chimeEnabled", true),
+            strictMode = settingsJson.optBoolean("strictMode", false)
         )
 
         val tasks = buildList {
@@ -113,7 +132,8 @@ class StudyStore(context: Context) {
                     FocusSession(
                         id = item.optLong("id", i + 1L),
                         completedAt = item.optLong("completedAt", 0L),
-                        minutes = item.optInt("minutes", 0).coerceAtLeast(1)
+                        minutes = item.optInt("minutes", 0).coerceAtLeast(1),
+                        tag = cleanTag(item.optString("tag"))
                     )
                 )
             }
@@ -130,8 +150,14 @@ class StudyStore(context: Context) {
             settings = settings,
             tasks = tasks,
             sessions = sessions,
-            activeTaskId = activeTaskId
+            activeTaskId = activeTaskId,
+            focusTag = cleanTag(root.optString("focusTag"))
         )
+    }
+
+    private fun cleanTag(raw: String?): String {
+        val tag = raw?.trim().orEmpty()
+        return if (tag in FocusTags.PRESETS) tag else FocusTags.DEFAULT
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, fallback: T): T =
@@ -140,5 +166,7 @@ class StudyStore(context: Context) {
     private companion object {
         const val PREFS_NAME = "still_study_store"
         const val KEY_STATE = "state"
+        const val BACKUP_APP = "still"
+        const val BACKUP_FORMAT = 1
     }
 }
