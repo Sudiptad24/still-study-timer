@@ -1,7 +1,11 @@
 package com.still.studytimer.domain
 
 import com.still.studytimer.data.FocusSession
+import com.still.studytimer.data.FocusTags
+import com.still.studytimer.data.StudySettings
 import com.still.studytimer.data.TimerMode
+import com.still.studytimer.data.TimerState
+import com.still.studytimer.data.TimerStatus
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -13,12 +17,18 @@ class StudyLogicTest {
     private val zone: ZoneId = ZoneId.of("UTC")
     private val today: LocalDate = LocalDate.of(2026, 12, 17)
 
-    private fun session(id: Long, day: LocalDate, minutes: Int = 25, hour: Int = 10): FocusSession {
+    private fun session(
+        id: Long,
+        day: LocalDate,
+        minutes: Int = 25,
+        hour: Int = 10,
+        tag: String = FocusTags.DEFAULT
+    ): FocusSession {
         val millis = LocalDateTime.of(day.year, day.month, day.dayOfMonth, hour, 0)
             .atZone(zone)
             .toInstant()
             .toEpochMilli()
-        return FocusSession(id = id, completedAt = millis, minutes = minutes)
+        return FocusSession(id = id, completedAt = millis, minutes = minutes, tag = tag)
     }
 
     @Test
@@ -117,5 +127,43 @@ class StudyLogicTest {
             session(2, today.minusDays(3), minutes = 50)
         )
         assertEquals(75, StudyLogic.totalFocusMinutes(sessions))
+    }
+
+    @Test
+    fun tagSummary_groupsLastSevenDaysAndSortsByMinutes() {
+        val sessions = listOf(
+            session(1, today, minutes = 25, tag = "Theory"),
+            session(2, today, minutes = 50, tag = "Practice"),
+            session(3, today.minusDays(2), minutes = 25, tag = "Theory"),
+            session(4, today.minusDays(8), minutes = 90, tag = "Reading"),
+            session(5, today.minusDays(1), minutes = 15, tag = "Review")
+        )
+
+        val summary = StudyLogic.tagSummary(sessions, today, zone)
+
+        assertEquals(3, summary.size)
+        assertEquals(TagFocus("Practice", 50, 1), summary[0])
+        assertEquals(TagFocus("Theory", 50, 2), summary[1])
+        assertEquals(TagFocus("Review", 15, 1), summary[2])
+    }
+
+    @Test
+    fun isStrictLocked_onlyBlocksRunningFocusWithStrictMode() {
+        val focus = TimerState(mode = TimerMode.FOCUS, status = TimerStatus.RUNNING)
+        val strict = StudySettings(strictMode = true)
+
+        assertEquals(true, StudyLogic.isStrictLocked(focus, strict))
+        assertEquals(false, StudyLogic.isStrictLocked(focus, StudySettings(strictMode = false)))
+        assertEquals(
+            false,
+            StudyLogic.isStrictLocked(focus.copy(status = TimerStatus.PAUSED), strict)
+        )
+        assertEquals(
+            false,
+            StudyLogic.isStrictLocked(
+                TimerState(mode = TimerMode.SHORT_BREAK, status = TimerStatus.RUNNING),
+                strict
+            )
+        )
     }
 }

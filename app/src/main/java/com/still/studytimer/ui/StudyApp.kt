@@ -124,7 +124,8 @@ fun StudyApp(viewModel: TimerViewModel) {
                         onAddTask = viewModel::addTask,
                         onToggleTask = viewModel::toggleTask,
                         onDeleteTask = viewModel::deleteTask,
-                        onSelectTask = viewModel::selectTask
+                        onSelectTask = viewModel::selectTask,
+                        onSelectTag = viewModel::selectFocusTag
                     )
                     AppTab.RHYTHM -> StatsScreen(
                         state = state,
@@ -138,6 +139,9 @@ fun StudyApp(viewModel: TimerViewModel) {
                         onDailyGoal = viewModel::setDailyGoal,
                         onAutoStartNext = viewModel::setAutoStartNext,
                         onChimeEnabled = viewModel::setChimeEnabled,
+                        onStrictMode = viewModel::setStrictMode,
+                        onExportBackup = viewModel::exportBackup,
+                        onImportBackup = viewModel::importBackup,
                         onResetAll = viewModel::resetAll
                     )
                 }
