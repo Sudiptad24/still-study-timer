@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.still.studytimer.data.AppState
+import com.still.studytimer.data.FocusTags
 import com.still.studytimer.data.TaskItem
 import com.still.studytimer.data.TimerMode
 import com.still.studytimer.data.TimerState
@@ -111,6 +112,7 @@ fun FocusScreen(
     onToggleTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onSelectTask: (Long?) -> Unit,
+    onSelectTag: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val now = LocalDateTime.now()
@@ -133,6 +135,7 @@ fun FocusScreen(
     val nextAfterFocus = remember(sessionsToday) {
         StudyLogic.nextModeAfter(TimerMode.FOCUS, sessionsToday)
     }
+    val strictLocked = StudyLogic.isStrictLocked(state.timer, state.settings)
     var showTaskPicker by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
@@ -149,11 +152,19 @@ fun FocusScreen(
                 focusMinutes = state.settings.focusMinutes,
                 activeTaskTitle = activeTask?.title,
                 nextBreakMode = nextAfterFocus,
+                strictLocked = strictLocked,
                 onToggleStartPause = onToggleStartPause,
                 onReset = onReset,
                 onSelectMode = onSelectMode,
                 onSelectPreset = onSelectPreset,
                 onOpenTasks = { showTaskPicker = true }
+            )
+        }
+        item(key = "tag") {
+            FocusTagCard(
+                selectedTag = state.focusTag,
+                enabled = state.timer.status != TimerStatus.RUNNING,
+                onSelectTag = onSelectTag
             )
         }
         item(key = "goal") {
@@ -278,6 +289,7 @@ private fun TimerHero(
     focusMinutes: Int,
     activeTaskTitle: String?,
     nextBreakMode: TimerMode,
+    strictLocked: Boolean,
     onToggleStartPause: () -> Unit,
     onReset: () -> Unit,
     onSelectMode: (TimerMode) -> Unit,
@@ -307,18 +319,25 @@ private fun TimerHero(
         isCompleted && isFocus -> "FOCUS COMPLETE"
         isCompleted -> "BREAK COMPLETE"
         timer.status == TimerStatus.PAUSED -> "PAUSED"
+        strictLocked -> "STRICT FOCUS"
         timer.mode == TimerMode.FOCUS -> "DEEP FOCUS"
         timer.mode == TimerMode.SHORT_BREAK -> "SHORT BREAK"
         else -> "LONG BREAK"
     }
-    val buttonLabel = when (timer.status) {
-        TimerStatus.RUNNING -> "Pause"
-        TimerStatus.PAUSED -> "Resume"
-        TimerStatus.COMPLETED -> if (isFocus) "Start break" else "Start focus"
-        TimerStatus.IDLE -> if (isFocus) "Start focus" else "Start break"
+    val buttonLabel = when {
+        strictLocked -> "Stay focused"
+        timer.status == TimerStatus.RUNNING -> "Pause"
+        timer.status == TimerStatus.PAUSED -> "Resume"
+        timer.status == TimerStatus.COMPLETED -> if (isFocus) "Start break" else "Start focus"
+        else -> if (isFocus) "Start focus" else "Start break"
     }
-    val buttonIcon = if (isRunning) StillIcons.Pause else StillIcons.PlayArrow
+    val buttonIcon = when {
+        strictLocked -> StillIcons.Lock
+        isRunning -> StillIcons.Pause
+        else -> StillIcons.PlayArrow
+    }
     val buttonColor = if (isRunning) WhiteWarm else Lime
+
     val buttonText = ForestDeep
 
     Box(
@@ -591,7 +610,7 @@ private fun TimerHero(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (timer.status != TimerStatus.IDLE) {
+                if (timer.status != TimerStatus.IDLE && !strictLocked) {
                     Surface(
                         onClick = onReset,
                         modifier = Modifier.size(56.dp),
@@ -697,6 +716,89 @@ private fun TimerRing(progress: Float, accent: Color, modifier: Modifier = Modif
                 center = center
             )
         }
+    }
+}
+
+@Composable
+private fun FocusTagCard(
+    selectedTag: String,
+    enabled: Boolean,
+    onSelectTag: (String) -> Unit
+) {
+    WarmCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Kicker("FOCUS TAG")
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Tag this session",
+            style = TextStyle(
+                fontFamily = Fraunces,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                lineHeight = 25.sp,
+                letterSpacing = (-0.2).sp
+            ),
+            color = Ink
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FocusTags.PRESETS.forEach { tag ->
+                val selected = tag == selectedTag
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) Forest else Parchment)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) Forest else Line,
+                            shape = RoundedCornerShape(50)
+                        )
+                        .selectable(
+                            selected = selected,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = { onSelectTag(tag) }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = tag,
+                        style = TextStyle(
+                            fontFamily = Manrope,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = if (selected) {
+                            WhiteWarm
+                        } else if (enabled) {
+                            Ink
+                        } else {
+                            InkMuted.copy(alpha = 0.5f)
+                        },
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (enabled) {
+                "Each finished focus session is saved with this tag."
+            } else {
+                "The tag is locked while the timer runs."
+            },
+            style = TextStyle(
+                fontFamily = Manrope,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            ),
+            color = InkMuted
+        )
     }
 }
 
