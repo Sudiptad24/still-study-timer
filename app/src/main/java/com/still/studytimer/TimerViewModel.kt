@@ -3,11 +3,13 @@ package com.still.studytimer
 import android.app.Application
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.still.studytimer.data.AppState
 import com.still.studytimer.data.FocusSession
+import com.still.studytimer.data.FocusTags
 import com.still.studytimer.data.StudyStore
 import com.still.studytimer.data.TaskItem
 import com.still.studytimer.data.TimerMode
@@ -64,7 +66,13 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
             }
-            TimerStatus.RUNNING -> pauseTimer(now)
+            TimerStatus.RUNNING -> {
+                if (StudyLogic.isStrictLocked(timer, current.settings)) {
+                    _events.tryEmit(STRICT_LOCKED_MESSAGE)
+                } else {
+                    pauseTimer(now)
+                }
+            }
             TimerStatus.COMPLETED -> startNextSession()
         }
     }
@@ -72,6 +80,10 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
     fun resetTimer() {
         val current = _state.value
         if (current.timer.status == TimerStatus.IDLE) return
+        if (StudyLogic.isStrictLocked(current.timer, current.settings)) {
+            _events.tryEmit(STRICT_LOCKED_MESSAGE)
+            return
+        }
         applyState(current.copy(timer = idleTimer(current.timer.mode, current)))
     }
 
@@ -111,6 +123,19 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
     fun setChimeEnabled(enabled: Boolean) {
         val current = _state.value
         applyState(current.copy(settings = current.settings.copy(chimeEnabled = enabled)))
+    }
+
+    fun setStrictMode(enabled: Boolean) {
+        val current = _state.value
+        if (current.timer.status == TimerStatus.RUNNING) return
+        applyState(current.copy(settings = current.settings.copy(strictMode = enabled)))
+    }
+
+    fun selectFocusTag(tag: String) {
+        val current = _state.value
+        if (current.timer.status == TimerStatus.RUNNING) return
+        if (tag !in FocusTags.PRESETS) return
+        applyState(current.copy(focusTag = tag))
     }
 
     fun addTask(title: String) {
@@ -160,6 +185,57 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
         val fresh = AppState()
         applyState(fresh)
         _events.tryEmit("All data cleared.")
+    }
+
+    fun exportBackup(uri: Uri) {
+        val saved = runCatching {
+            val json = store.encodeBackup(_state.value)
+            val resolver = getApplication<Application>().contentResolver
+            resolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                stream.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+        _events.tryEmit(if (saved) "Backup saved." else "Could not save the backup.")
+    }
+
+    fun importBackup(uri: Uri) {
+        val raw = runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val buffer = CharArray(MAX_BACKUP_CHARS + 1)
+                var total = 0
+                while (total <= MAX_BACKUP_CHARS) {
+                    val read = reader.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_BACKUP_CHARS) break
+                }
+                if (total > MAX_BACKUP_CHARS) null else String(buffer, 0, total)
+            }
+        }.getOrNull()
+
+        if (raw == null) {
+            _events.tryEmit("Could not read that file.")
+            return
+        }
+        val imported = store.decodeBackup(raw)
+        if (imported == null) {
+            _events.tryEmit("That file is not a Still backup.")
+            return
+        }
+
+        val activeTaskId = imported.activeTaskId?.takeIf { id ->
+            imported.tasks.any { it.id == id && !it.done }
+        }
+        val cleaned = imported.copy(
+            activeTaskId = activeTaskId,
+            sessions = imported.sessions.takeLast(MAX_SESSIONS),
+            timer = TimerState()
+        )
+        applyState(cleaned.copy(timer = idleTimer(TimerMode.FOCUS, cleaned)))
+        _events.tryEmit("Backup imported.")
     }
 
     private fun tick() {
@@ -218,7 +294,8 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
             sessions = (sessions + FocusSession(
                 id = nextId,
                 completedAt = System.currentTimeMillis(),
-                minutes = minutes
+                minutes = minutes,
+                tag = current.focusTag
             )).takeLast(MAX_SESSIONS)
             completedToday = StudyLogic.sessionsOn(
                 sessions,
@@ -360,7 +437,8 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
                     sessions = (sessions + FocusSession(
                         id = nextId,
                         completedAt = System.currentTimeMillis() - overdue,
-                        minutes = (timer.totalMillis / 60_000L).toInt().coerceAtLeast(1)
+                        minutes = (timer.totalMillis / 60_000L).toInt().coerceAtLeast(1),
+                        tag = loaded.focusTag
                     )).takeLast(MAX_SESSIONS)
                 }
                 loaded.copy(
@@ -384,5 +462,7 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val MAX_SESSIONS = 400
+        const val MAX_BACKUP_CHARS = 1_000_000
+        const val STRICT_LOCKED_MESSAGE = "Strict mode is on. Finish this focus session."
     }
 }
