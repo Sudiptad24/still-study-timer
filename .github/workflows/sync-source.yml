@@ -1,0 +1,36 @@
+name: Sync source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download source archive
+        run: |
+          curl -fsSL -o /tmp/still-src.zip "https://tmpfiles.org/dl/1797644778.0a3c11a89d126512/w8A9BWvf6k0I/still-src.zip"
+          unzip -q -o /tmp/still-src.zip -d /tmp/src
+          test -f /tmp/src/app/build.gradle.kts
+
+      - name: Copy files into the repository
+        run: |
+          cp -r /tmp/src/. .
+          git status --short | head -60
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Add app blocker, Reels blocker, water tracker and backup v2 (v1.2)"
+            git push
+          fi
