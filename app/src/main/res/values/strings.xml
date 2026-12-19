@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Still</string>
+    <string name="accessibility_label">Still focus shield</string>
+    <string name="accessibility_summary">Block apps during focus and limit Reels or Shorts</string>
+    <string name="accessibility_description">Still uses accessibility to see which app is open. It blocks other apps during a focus session, applies daily app limits, and spots Reels and Shorts screens. Still does not read messages, passwords or your typing.</string>
 </resources>

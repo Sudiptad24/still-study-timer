@@ -29,6 +29,11 @@ val Peach = Color(0xFFFFC9A8)
 val Sage = Color(0xFFDDE6DA)
 val Line = Color(0xFFE2DCCF)
 val WhiteWarm = Color(0xFFFFFDF7)
+val AquaTop = Color(0xFFB7E9F0)
+val AquaMid = Color(0xFF6FC5D6)
+val AquaDeep = Color(0xFF2E8CA3)
+val LidLight = Color(0xFFF6E7C4)
+val LidDeep = Color(0xFFCDB27A)
 
 val ForestBrush: Brush = Brush.linearGradient(
     colors = listOf(Color(0xFF0C2821), Forest, Color(0xFF1F4B3E))

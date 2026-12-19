@@ -46,9 +46,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.still.studytimer.data.AppState
+import com.still.studytimer.data.ReelsLimitMode
 import com.still.studytimer.data.TimerStatus
 import com.still.studytimer.ui.theme.Coral
 import com.still.studytimer.ui.theme.CoralSoft
@@ -62,6 +64,7 @@ import com.still.studytimer.ui.theme.Line
 import com.still.studytimer.ui.theme.Manrope
 import com.still.studytimer.ui.theme.Parchment
 import com.still.studytimer.ui.theme.ParchmentDeep
+import com.still.studytimer.ui.theme.Peach
 import com.still.studytimer.ui.theme.SurfaceWarm
 import com.still.studytimer.ui.theme.WhiteWarm
 import java.time.LocalDate
@@ -78,6 +81,8 @@ fun SettingsScreen(
     onStrictMode: (Boolean) -> Unit,
     onExportBackup: (Uri) -> Unit,
     onImportBackup: (Uri) -> Unit,
+    onOpenAppBlocker: () -> Unit,
+    onOpenReelsBlocker: () -> Unit,
     onResetAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -210,6 +215,47 @@ fun SettingsScreen(
             }
         }
 
+        item(key = "protection") {
+            val blocker = state.blocker
+            val blockerSummary = when {
+                !blocker.enabled -> "Off"
+                else -> buildList {
+                    if (blocker.focusShield) add("Focus shield on")
+                    if (blocker.dailyLimitEnabled) add("Daily limit ${blocker.dailyLimitMinutes} min")
+                    if (isEmpty()) add("On")
+                }.joinToString(" · ")
+            }
+            val reels = state.reels
+            val reelsSummary = when {
+                !reels.enabled -> "Off"
+                reels.mode == ReelsLimitMode.COUNT -> "${reels.dailyCount} reels a day"
+                else -> "${reels.dailyMinutes} min of reels a day"
+            }
+            Column {
+                Kicker("PROTECTION")
+                Spacer(Modifier.height(10.dp))
+                WarmCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp)) {
+                    DataRow(
+                        icon = StillIcons.Shield,
+                        iconTint = Forest,
+                        iconBackground = Lime.copy(alpha = 0.35f),
+                        title = "App blocker",
+                        description = blockerSummary,
+                        onClick = onOpenAppBlocker
+                    )
+                    SettingsDivider()
+                    DataRow(
+                        icon = StillIcons.Reels,
+                        iconTint = Forest,
+                        iconBackground = Peach.copy(alpha = 0.5f),
+                        title = "Reels & Shorts blocker",
+                        description = reelsSummary,
+                        onClick = onOpenReelsBlocker
+                    )
+                }
+            }
+        }
+
         item(key = "data") {
             Column {
                 Kicker("YOUR DATA")
@@ -220,7 +266,7 @@ fun SettingsScreen(
                         iconTint = Forest,
                         iconBackground = Lime.copy(alpha = 0.35f),
                         title = "Back up data",
-                        description = "Save sessions, tasks and settings to a file.",
+                        description = "Save sessions, tasks, settings, blockers and water log.",
                         onClick = { exportLauncher.launch("still-backup-${LocalDate.now()}.json") }
                     )
                     SettingsDivider()
@@ -229,7 +275,7 @@ fun SettingsScreen(
                         iconTint = Forest,
                         iconBackground = Lime.copy(alpha = 0.35f),
                         title = "Import backup",
-                        description = "Restore sessions, tasks and settings from a file.",
+                        description = "Restore everything from a backup file.",
                         onClick = {
                             importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                         }
@@ -254,7 +300,7 @@ fun SettingsScreen(
 
         item(key = "footer") {
             Text(
-                text = "Still · Version 1.1",
+                text = "Still · Version 1.2",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp),
@@ -290,7 +336,7 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "This replaces your sessions, tasks and settings with the backup file. The timer stops. It cannot be undone.",
+                    text = "This replaces your sessions, tasks, settings, blocker rules and water log with the backup file. The timer stops. It cannot be undone.",
                     style = TextStyle(
                         fontFamily = Manrope,
                         fontWeight = FontWeight.Medium,
@@ -358,7 +404,7 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "This clears every session, task and setting on this device. It cannot be undone.",
+                    text = "This clears every session, task, setting, blocker rule and water log on this device. It cannot be undone.",
                     style = TextStyle(
                         fontFamily = Manrope,
                         fontWeight = FontWeight.Medium,
@@ -489,7 +535,7 @@ private fun DataRow(
 }
 
 @Composable
-private fun SettingsDivider() {
+internal fun SettingsDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(vertical = 2.dp),
         thickness = 1.dp,
@@ -498,7 +544,7 @@ private fun SettingsDivider() {
 }
 
 @Composable
-private fun StepperRow(
+internal fun StepperRow(
     title: String,
     description: String,
     value: Int,
@@ -506,6 +552,7 @@ private fun StepperRow(
     range: IntRange,
     step: Int,
     enabled: Boolean,
+    valueWidth: Dp = 50.dp,
     onChange: (Int) -> Unit
 ) {
     Row(
@@ -546,7 +593,7 @@ private fun StepperRow(
         )
         Text(
             text = valueText,
-            modifier = Modifier.width(50.dp),
+            modifier = Modifier.width(valueWidth),
             style = TextStyle(
                 fontFamily = Manrope,
                 fontWeight = FontWeight.Bold,
@@ -596,7 +643,7 @@ private fun StepButton(
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     title: String,
     description: String,
     checked: Boolean,

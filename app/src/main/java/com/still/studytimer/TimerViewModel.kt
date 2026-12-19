@@ -7,15 +7,26 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.still.studytimer.block.StillDnd
 import com.still.studytimer.data.AppState
+import com.still.studytimer.data.BlockerSettings
 import com.still.studytimer.data.FocusSession
 import com.still.studytimer.data.FocusTags
+import com.still.studytimer.data.ReelDayUsage
+import com.still.studytimer.data.ReelUsageStore
+import com.still.studytimer.data.ReelsLimitMode
 import com.still.studytimer.data.StudyStore
 import com.still.studytimer.data.TaskItem
 import com.still.studytimer.data.TimerMode
 import com.still.studytimer.data.TimerState
 import com.still.studytimer.data.TimerStatus
+import com.still.studytimer.data.WaterLog
+import com.still.studytimer.data.WaterSettings
+import com.still.studytimer.domain.BlockLogic
 import com.still.studytimer.domain.StudyLogic
+import com.still.studytimer.domain.WaterLogic
+import com.still.studytimer.water.WaterNotifications
+import com.still.studytimer.water.WaterReminderScheduler
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
@@ -30,6 +41,7 @@ import kotlinx.coroutines.launch
 class TimerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = StudyStore(app)
+    private val reelUsageStore = ReelUsageStore(app)
     private val initial = restoreState()
 
     private val _state = MutableStateFlow(initial)
@@ -38,9 +50,14 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
+    private val _tabRequest = MutableStateFlow<String?>(null)
+    val tabRequest: StateFlow<String?> = _tabRequest.asStateFlow()
+
     private var lastSavedSecond = displayedSeconds(initial.timer.remainingMillis)
 
     init {
+        syncDnd(_state.value)
+        runCatching { WaterReminderScheduler.reschedule(getApplication()) }
         viewModelScope.launch {
             while (isActive) {
                 delay(200L)
@@ -48,6 +65,16 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    fun requestTab(tab: String) {
+        _tabRequest.value = tab
+    }
+
+    fun clearTabRequest() {
+        _tabRequest.value = null
+    }
+
+    fun currentReelUsage(): ReelDayUsage = reelUsageStore.load()
 
     fun toggleStartPause() {
         val current = _state.value
@@ -138,10 +165,142 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
         applyState(current.copy(focusTag = tag))
     }
 
+    // region App blocker
+
+    fun setBlockerEnabled(enabled: Boolean) {
+        updateBlocker { it.copy(enabled = enabled) }
+    }
+
+    fun setFocusShield(enabled: Boolean) {
+        updateBlocker { it.copy(focusShield = enabled) }
+    }
+
+    fun setDailyLimitEnabled(enabled: Boolean) {
+        updateBlocker { it.copy(dailyLimitEnabled = enabled) }
+    }
+
+    fun setDailyLimitMinutes(minutes: Int) {
+        updateBlocker { it.copy(dailyLimitMinutes = minutes.coerceIn(15, 240)) }
+    }
+
+    fun setAllowedApps(packages: List<String>) {
+        val own = getApplication<Application>().packageName
+        updateBlocker { it.copy(allowedApps = BlockLogic.cleanAllowedApps(packages, own)) }
+    }
+
+    fun setLimitedApps(packages: List<String>) {
+        val own = getApplication<Application>().packageName
+        updateBlocker { it.copy(limitedApps = BlockLogic.cleanLimitedApps(packages, own)) }
+    }
+
+    private fun updateBlocker(transform: (BlockerSettings) -> BlockerSettings) {
+        val current = _state.value
+        val updated = transform(current.blocker)
+        if (updated == current.blocker) return
+        applyState(current.copy(blocker = updated))
+    }
+
+    // endregion
+
+    // region Reels blocker
+
+    fun setReelsEnabled(enabled: Boolean) {
+        updateReels { it.copy(enabled = enabled) }
+    }
+
+    fun setReelsMode(mode: ReelsLimitMode) {
+        updateReels { it.copy(mode = mode) }
+    }
+
+    fun setReelsDailyCount(count: Int) {
+        updateReels { it.copy(dailyCount = count.coerceIn(0, 200)) }
+    }
+
+    fun setReelsDailyMinutes(minutes: Int) {
+        updateReels { it.copy(dailyMinutes = minutes.coerceIn(0, 180)) }
+    }
+
+    private fun updateReels(transform: (com.still.studytimer.data.ReelsSettings) -> com.still.studytimer.data.ReelsSettings) {
+        val current = _state.value
+        val updated = transform(current.reels)
+        if (updated == current.reels) return
+        applyState(current.copy(reels = updated))
+    }
+
+    // endregion
+
+    // region Water
+
+    fun addWaterGlass() {
+        changeWater(1)
+    }
+
+    fun removeWaterGlass() {
+        changeWater(-1)
+    }
+
+    private fun changeWater(delta: Int) {
+        val current = _state.value
+        val now = System.currentTimeMillis()
+        val key = WaterLogic.todayKey(now, ZoneId.systemDefault())
+        val nextLog = WaterLogic.changeGlasses(current.waterLog, key, now, delta)
+        if (nextLog == current.waterLog) return
+        applyState(current.copy(waterLog = nextLog))
+        if (current.waterSettings.enabled) {
+            runCatching { WaterReminderScheduler.reschedule(getApplication()) }
+        }
+    }
+
+    fun setWaterRemindersEnabled(enabled: Boolean) {
+        val current = _state.value
+        if (current.waterSettings.enabled == enabled) return
+        applyState(current.copy(waterSettings = current.waterSettings.copy(enabled = enabled)))
+        val app = getApplication<Application>()
+        runCatching {
+            if (enabled) {
+                WaterReminderScheduler.reschedule(app)
+            } else {
+                WaterReminderScheduler.cancel(app)
+                WaterNotifications.cancel(app)
+            }
+        }
+    }
+
+    fun setWaterGoal(glasses: Int) {
+        updateWaterSettings { it.copy(goalGlasses = glasses.coerceIn(WaterLogic.GOAL_RANGE)) }
+    }
+
+    fun setWaterGlassMl(ml: Int) {
+        val snapped = ((ml / WaterLogic.GLASS_ML_STEP) * WaterLogic.GLASS_ML_STEP)
+            .coerceIn(WaterLogic.GLASS_ML_RANGE)
+        updateWaterSettings { it.copy(glassMl = snapped) }
+    }
+
+    fun setWaterStartHour(hour: Int) {
+        updateWaterSettings { it.copy(startHour = hour.coerceIn(WaterLogic.START_HOUR_RANGE)) }
+    }
+
+    fun setWaterEndHour(hour: Int) {
+        updateWaterSettings { it.copy(endHour = hour.coerceIn(WaterLogic.END_HOUR_RANGE)) }
+    }
+
+    private fun updateWaterSettings(transform: (WaterSettings) -> WaterSettings) {
+        val current = _state.value
+        val updated = WaterLogic.sanitizeSettings(transform(current.waterSettings))
+        if (updated == current.waterSettings) return
+        applyState(current.copy(waterSettings = updated))
+        if (updated.enabled) {
+            runCatching { WaterReminderScheduler.reschedule(getApplication()) }
+        }
+    }
+
+    // endregion
+
     fun addTask(title: String) {
         val clean = title.trim().take(80)
         if (clean.isEmpty()) return
         val current = _state.value
+        if (current.tasks.size >= StudyStore.MAX_TASKS) return
         val nextId = (current.tasks.maxOfOrNull { it.id } ?: 0L) + 1L
         val task = TaskItem(id = nextId, title = clean)
         applyState(
@@ -181,15 +340,20 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetAll() {
+        val app = getApplication<Application>()
         store.clear()
-        val fresh = AppState()
-        applyState(fresh)
+        reelUsageStore.clear()
+        runCatching { WaterReminderScheduler.cancel(app) }
+        runCatching { WaterNotifications.cancel(app) }
+        StillDnd.restore(app)
+        applyState(AppState())
         _events.tryEmit("All data cleared.")
     }
 
     fun exportBackup(uri: Uri) {
         val saved = runCatching {
-            val json = store.encodeBackup(_state.value)
+            val snapshot = _state.value.copy(reelUsage = reelUsageStore.load())
+            val json = store.encodeBackup(snapshot)
             val resolver = getApplication<Application>().contentResolver
             resolver.openOutputStream(uri)?.use { stream ->
                 stream.write(json.toByteArray(Charsets.UTF_8))
@@ -226,15 +390,31 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        val now = System.currentTimeMillis()
+        val todayKey = WaterLogic.todayKey(now, ZoneId.systemDefault())
         val activeTaskId = imported.activeTaskId?.takeIf { id ->
             imported.tasks.any { it.id == id && !it.done }
         }
+        val reelUsage = BlockLogic.normalizeReelUsage(
+            imported.reelUsage,
+            BlockLogic.dayKey(now, ZoneId.systemDefault())
+        )
+        val waterLog = if (imported.waterLog.day == todayKey) {
+            imported.waterLog
+        } else {
+            WaterLog(day = todayKey, glasses = 0, lastDrinkAt = null)
+        }
         val cleaned = imported.copy(
             activeTaskId = activeTaskId,
-            sessions = imported.sessions.takeLast(MAX_SESSIONS),
+            sessions = imported.sessions.takeLast(StudyStore.MAX_SESSIONS),
+            tasks = imported.tasks.takeLast(StudyStore.MAX_TASKS),
+            reelUsage = reelUsage,
+            waterLog = waterLog,
             timer = TimerState()
         )
+        reelUsageStore.save(reelUsage)
         applyState(cleaned.copy(timer = idleTimer(TimerMode.FOCUS, cleaned)))
+        runCatching { WaterReminderScheduler.reschedule(getApplication()) }
         _events.tryEmit("Backup imported.")
     }
 
@@ -395,6 +575,14 @@ class TimerViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = newState
         lastSavedSecond = displayedSeconds(newState.timer.remainingMillis)
         store.save(newState)
+        syncDnd(newState)
+    }
+
+    private fun syncDnd(state: AppState) {
+        runCatching {
+            val active = BlockLogic.isFocusActive(state, SystemClock.elapsedRealtime())
+            StillDnd.sync(getApplication(), active)
+        }
     }
 
     private fun playChime() {

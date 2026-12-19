@@ -60,18 +60,25 @@ import com.still.studytimer.ui.theme.Parchment
 import com.still.studytimer.ui.theme.StillTheme
 import com.still.studytimer.ui.theme.SurfaceWarm
 import com.still.studytimer.ui.theme.WhiteWarm
+import com.still.studytimer.water.WaterNotifications
 
 internal enum class AppTab(val label: String, val icon: ImageVector) {
     FOCUS("Focus", StillIcons.Timer),
+    WATER("Water", StillIcons.WaterDrop),
     RHYTHM("Rhythm", StillIcons.BarChart),
     SETTINGS("Settings", StillIcons.Tune)
 }
+
+private const val PAGE_APP_BLOCKER = "app_blocker"
+private const val PAGE_REELS_BLOCKER = "reels_blocker"
 
 @Composable
 fun StudyApp(viewModel: TimerViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableStateOf(AppTab.FOCUS) }
+    var settingsPage by rememberSaveable { mutableStateOf("") }
+    val tabRequest by viewModel.tabRequest.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { message ->
@@ -83,8 +90,20 @@ fun StudyApp(viewModel: TimerViewModel) {
         }
     }
 
-    BackHandler(enabled = tab != AppTab.FOCUS) {
-        tab = AppTab.FOCUS
+    LaunchedEffect(tabRequest) {
+        if (tabRequest == WaterNotifications.TAB_WATER) {
+            tab = AppTab.WATER
+            settingsPage = ""
+        }
+        if (tabRequest != null) viewModel.clearTabRequest()
+    }
+
+    BackHandler(enabled = tab != AppTab.FOCUS || settingsPage.isNotEmpty()) {
+        if (settingsPage.isNotEmpty()) {
+            settingsPage = ""
+        } else {
+            tab = AppTab.FOCUS
+        }
     }
 
     StillTheme {
@@ -99,7 +118,10 @@ fun StudyApp(viewModel: TimerViewModel) {
             bottomBar = {
                 StillBottomBar(
                     current = tab,
-                    onSelect = { tab = it }
+                    onSelect = { selected ->
+                        tab = selected
+                        settingsPage = ""
+                    }
                 )
             }
         ) { innerPadding ->
@@ -127,23 +149,55 @@ fun StudyApp(viewModel: TimerViewModel) {
                         onSelectTask = viewModel::selectTask,
                         onSelectTag = viewModel::selectFocusTag
                     )
+                    AppTab.WATER -> WaterScreen(
+                        state = state,
+                        onAddGlass = viewModel::addWaterGlass,
+                        onRemoveGlass = viewModel::removeWaterGlass,
+                        onRemindersEnabled = viewModel::setWaterRemindersEnabled,
+                        onGoal = viewModel::setWaterGoal,
+                        onGlassMl = viewModel::setWaterGlassMl,
+                        onStartHour = viewModel::setWaterStartHour,
+                        onEndHour = viewModel::setWaterEndHour
+                    )
                     AppTab.RHYTHM -> StatsScreen(
                         state = state,
                         onGoFocus = { tab = AppTab.FOCUS }
                     )
-                    AppTab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        onFocusMinutes = viewModel::setFocusMinutes,
-                        onShortBreakMinutes = viewModel::setShortBreakMinutes,
-                        onLongBreakMinutes = viewModel::setLongBreakMinutes,
-                        onDailyGoal = viewModel::setDailyGoal,
-                        onAutoStartNext = viewModel::setAutoStartNext,
-                        onChimeEnabled = viewModel::setChimeEnabled,
-                        onStrictMode = viewModel::setStrictMode,
-                        onExportBackup = viewModel::exportBackup,
-                        onImportBackup = viewModel::importBackup,
-                        onResetAll = viewModel::resetAll
-                    )
+                    AppTab.SETTINGS -> when (settingsPage) {
+                        PAGE_APP_BLOCKER -> AppBlockerScreen(
+                            state = state,
+                            onBack = { settingsPage = "" },
+                            onBlockerEnabled = viewModel::setBlockerEnabled,
+                            onFocusShield = viewModel::setFocusShield,
+                            onDailyLimitEnabled = viewModel::setDailyLimitEnabled,
+                            onDailyLimitMinutes = viewModel::setDailyLimitMinutes,
+                            onSetAllowedApps = viewModel::setAllowedApps,
+                            onSetLimitedApps = viewModel::setLimitedApps
+                        )
+                        PAGE_REELS_BLOCKER -> ReelsBlockerScreen(
+                            state = state,
+                            onBack = { settingsPage = "" },
+                            onReelsEnabled = viewModel::setReelsEnabled,
+                            onReelsMode = viewModel::setReelsMode,
+                            onReelsDailyCount = viewModel::setReelsDailyCount,
+                            onReelsDailyMinutes = viewModel::setReelsDailyMinutes
+                        )
+                        else -> SettingsScreen(
+                            state = state,
+                            onFocusMinutes = viewModel::setFocusMinutes,
+                            onShortBreakMinutes = viewModel::setShortBreakMinutes,
+                            onLongBreakMinutes = viewModel::setLongBreakMinutes,
+                            onDailyGoal = viewModel::setDailyGoal,
+                            onAutoStartNext = viewModel::setAutoStartNext,
+                            onChimeEnabled = viewModel::setChimeEnabled,
+                            onStrictMode = viewModel::setStrictMode,
+                            onExportBackup = viewModel::exportBackup,
+                            onImportBackup = viewModel::importBackup,
+                            onOpenAppBlocker = { settingsPage = PAGE_APP_BLOCKER },
+                            onOpenReelsBlocker = { settingsPage = PAGE_REELS_BLOCKER },
+                            onResetAll = viewModel::resetAll
+                        )
+                    }
                 }
             }
         }
@@ -201,7 +255,7 @@ internal fun StillBottomBar(current: AppTab, onSelect: (AppTab) -> Unit) {
                 val selected = item == current
                 Row(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (selected) 1.28f else 1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(22.dp))
                         .background(if (selected) Forest else Color.Transparent)
@@ -210,7 +264,7 @@ internal fun StillBottomBar(current: AppTab, onSelect: (AppTab) -> Unit) {
                             role = Role.Tab,
                             onClick = { onSelect(item) }
                         )
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -221,17 +275,18 @@ internal fun StillBottomBar(current: AppTab, onSelect: (AppTab) -> Unit) {
                         modifier = Modifier.size(20.dp)
                     )
                     if (selected) {
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = item.label,
                             style = TextStyle(
                                 fontFamily = Manrope,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.sp
                             ),
                             color = WhiteWarm,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

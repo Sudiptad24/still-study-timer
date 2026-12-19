@@ -15,6 +15,11 @@ object FocusTags {
     val PRESETS = listOf("General", "Theory", "Practice", "Reading", "Review")
 }
 
+enum class ReelsLimitMode(val displayName: String) {
+    COUNT("Reel count"),
+    TIME("Watch time")
+}
+
 data class TimerState(
     val mode: TimerMode = TimerMode.FOCUS,
     val status: TimerStatus = TimerStatus.IDLE,
@@ -53,11 +58,52 @@ data class StudySettings(
     }
 }
 
+data class BlockerSettings(
+    val enabled: Boolean = false,
+    val focusShield: Boolean = true,
+    val dailyLimitEnabled: Boolean = false,
+    val dailyLimitMinutes: Int = 30,
+    val allowedApps: List<String> = emptyList(),
+    val limitedApps: List<String> = emptyList()
+)
+
+data class ReelsSettings(
+    val enabled: Boolean = false,
+    val mode: ReelsLimitMode = ReelsLimitMode.COUNT,
+    val dailyCount: Int = 10,
+    val dailyMinutes: Int = 15
+)
+
+data class ReelDayUsage(
+    val day: String = "",
+    val count: Int = 0,
+    val seconds: Int = 0
+)
+
+data class WaterSettings(
+    val enabled: Boolean = false,
+    val goalGlasses: Int = 8,
+    val glassMl: Int = 250,
+    val startHour: Int = 8,
+    val endHour: Int = 22
+)
+
+data class WaterLog(
+    val day: String = "",
+    val glasses: Int = 0,
+    val lastDrinkAt: Long? = null
+)
+
 data class AppState(
     val timer: TimerState = TimerState(),
     val settings: StudySettings = StudySettings(),
     val tasks: List<TaskItem> = emptyList(),
     val sessions: List<FocusSession> = emptyList(),
     val activeTaskId: Long? = null,
-    val focusTag: String = FocusTags.DEFAULT
+    val focusTag: String = FocusTags.DEFAULT,
+    val blocker: BlockerSettings = BlockerSettings(),
+    val reels: ReelsSettings = ReelsSettings(),
+    val reelUsage: ReelDayUsage = ReelDayUsage(),
+    val waterSettings: WaterSettings = WaterSettings(),
+    val waterLog: WaterLog = WaterLog()
 )

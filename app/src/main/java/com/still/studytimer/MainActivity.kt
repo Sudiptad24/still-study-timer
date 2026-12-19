@@ -1,5 +1,6 @@
 package com.still.studytimer
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.WindowManager
@@ -15,6 +16,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.still.studytimer.data.TimerStatus
 import com.still.studytimer.ui.StudyApp
 import com.still.studytimer.ui.theme.Parchment
+import com.still.studytimer.water.WaterNotifications
+import com.still.studytimer.water.WaterReminderScheduler
 
 class MainActivity : ComponentActivity() {
 
@@ -32,6 +35,7 @@ class MainActivity : ComponentActivity() {
                 Parchment.toArgb()
             )
         )
+        handleIntent(intent)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             val running = state.timer.status == TimerStatus.RUNNING
@@ -49,5 +53,24 @@ class MainActivity : ComponentActivity() {
             }
             StudyApp(viewModel)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val openWater = intent.getStringExtra(WaterNotifications.EXTRA_OPEN_TAB) == WaterNotifications.TAB_WATER
+        val logWater = intent.getBooleanExtra(WaterNotifications.EXTRA_LOG_WATER, false)
+        if (!openWater && !logWater) return
+        intent.removeExtra(WaterNotifications.EXTRA_OPEN_TAB)
+        intent.removeExtra(WaterNotifications.EXTRA_LOG_WATER)
+        if (logWater) viewModel.addWaterGlass()
+        if (openWater) viewModel.requestTab(WaterNotifications.TAB_WATER)
+        WaterNotifications.cancel(this)
+        runCatching { WaterReminderScheduler.reschedule(this) }
     }
 }
