@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
@@ -16,6 +17,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.still.studytimer.MainActivity
 import com.still.studytimer.R
 import com.still.studytimer.data.AppState
@@ -35,10 +38,12 @@ class BlockAccessibilityService : AccessibilityService() {
 
     private enum class BlockReason { FOCUS, DAILY_LIMIT, REELS }
 
-    private lateinit var store: StudyStore
-    private lateinit var reelStore: ReelUsageStore
+    private val store: StudyStore by lazy { StudyStore(this) }
+    private val reelStore: ReelUsageStore by lazy { ReelUsageStore(this) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ignorePackages = mutableSetOf<String>()
+    private val dynamicAllowedPackages = mutableSetOf<String>()
+    private var lastSystemRefreshAt = 0L
     private val windowManager: WindowManager by lazy {
         getSystemService(WindowManager::class.java)
     }
@@ -47,6 +52,9 @@ class BlockAccessibilityService : AccessibilityService() {
     private var overlayReason: BlockReason? = null
     private var overlayPackage: String? = null
     private var currentPackage: String = ""
+
+    private var suppressedPackage: String? = null
+    private var suppressedUntilElapsed = 0L
 
     private var cachedState: AppState? = null
     private var cachedAt = 0L
@@ -66,14 +74,30 @@ class BlockAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        store = StudyStore(this)
-        reelStore = ReelUsageStore(this)
+        refreshSystemPackages(force = true)
+    }
+
+    private fun refreshSystemPackages(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastSystemRefreshAt < SYSTEM_REFRESH_MS) return
+        lastSystemRefreshAt = now
+
         ignorePackages.clear()
         runCatching {
             val imm = getSystemService(InputMethodManager::class.java)
             imm?.enabledInputMethodList?.forEach { info -> ignorePackages.add(info.packageName) }
             val defaultIme = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             defaultIme?.substringBefore('/')?.takeIf { it.isNotBlank() }?.let { ignorePackages.add(it) }
+        }
+
+        dynamicAllowedPackages.clear()
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            packageManager.queryIntentActivities(homeIntent, 0).forEach { info ->
+                info.activityInfo?.packageName?.takeIf { it.isNotBlank() && it != packageName }?.let {
+                    dynamicAllowedPackages.add(it)
+                }
+            }
         }
     }
 
@@ -83,13 +107,14 @@ class BlockAccessibilityService : AccessibilityService() {
         val type = event.eventType
 
         if (pkg == packageName) {
-            // Our own app or our overlay window. Only the main screen clears the block.
-            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                event.className?.toString()?.contains("MainActivity") == true
-            ) {
-                currentPackage = pkg
-                hideOverlay()
-                mainHandler.removeCallbacks(recheckRunnable)
+            // Our own app or our overlay window. Only a real app window clears the block.
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val cls = event.className?.toString().orEmpty()
+                val isOverlayWindow = OVERLAY_CLASS_NAMES.any { cls == it || cls.endsWith(".$it") }
+                if (!isOverlayWindow) {
+                    clearActiveBlockState()
+                    currentPackage = pkg
+                }
             }
             return
         }
@@ -108,7 +133,7 @@ class BlockAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                if (pkg == currentPackage) countReelSwipe()
+                if (pkg == currentPackage && overlayView == null) countReelSwipe()
             }
         }
     }
@@ -118,18 +143,31 @@ class BlockAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        hideOverlay()
-        mainHandler.removeCallbacks(recheckRunnable)
+        clearActiveBlockState()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        hideOverlay()
+        clearActiveBlockState()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
+    private fun clearActiveBlockState() {
+        mainHandler.removeCallbacks(recheckRunnable)
+        hideOverlay()
+        currentPackage = ""
+        reelVisible = false
+        lastReelTickAt = 0L
+        reelTimeCarryMs = 0L
+    }
+
     private fun handleWindowState(pkg: String, className: String?) {
+        refreshSystemPackages(force = false)
+        if (suppressedPackage != null && pkg != suppressedPackage) {
+            suppressedPackage = null
+            suppressedUntilElapsed = 0L
+        }
         if (pkg != currentPackage) {
             reelVisible = false
             lastReelTickAt = 0L
@@ -138,16 +176,50 @@ class BlockAccessibilityService : AccessibilityService() {
         }
         if (className != null && className.contains("Keyguard")) {
             // Lock screen: do not block on top of it.
-            hideOverlay()
+            clearActiveBlockState()
             return
         }
         evaluateCurrentPackage(force = true)
     }
 
     private fun evaluateCurrentPackage(force: Boolean) {
-        val pkg = currentPackage
-        if (pkg.isEmpty() || pkg == packageName) return
+        refreshSystemPackages(force = false)
+        var pkg = currentPackage
+        if (pkg.isEmpty() || pkg == packageName) {
+            hideOverlay()
+            mainHandler.removeCallbacks(recheckRunnable)
+            return
+        }
         val nowElapsed = SystemClock.elapsedRealtime()
+
+        // Respect temporary suppression after the user tapped Home / Back / Open Still
+        // so trailing events from the closing app cannot immediately re-lock the screen.
+        if (pkg == suppressedPackage && nowElapsed < suppressedUntilElapsed) {
+            hideOverlay()
+            mainHandler.removeCallbacks(recheckRunnable)
+            return
+        }
+
+        // If our overlay is showing and another non-self app actually took the foreground
+        // (e.g. a dropped window state change during gesture navigation), self-heal immediately.
+        if (overlayView != null) {
+            val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            if (!activePkg.isNullOrEmpty() && activePkg != packageName && activePkg != pkg && activePkg !in ignorePackages) {
+                pkg = activePkg
+                currentPackage = activePkg
+                reelVisible = false
+                lastReelTickAt = 0L
+                reelTimeCarryMs = 0L
+            }
+        }
+
+        // Always keep home launchers and emergency/system packages completely unblocked.
+        if (pkg in dynamicAllowedPackages || pkg in BlockLogic.EMERGENCY_AND_SYSTEM_PACKAGES) {
+            hideOverlay()
+            mainHandler.removeCallbacks(recheckRunnable)
+            return
+        }
+
         val state = loadState(force)
 
         // Keep Do Not Disturb honest even if the app process was restarted.
@@ -157,16 +229,16 @@ class BlockAccessibilityService : AccessibilityService() {
         var isMonitored = false
         val focusActive = BlockLogic.isFocusActive(state, nowElapsed)
 
-        if (BlockLogic.isFocusBlocked(pkg, state, packageName, nowElapsed)) {
+        if (BlockLogic.isFocusBlocked(pkg, state, packageName, nowElapsed, dynamicAllowedPackages)) {
             reason = BlockReason.FOCUS
             isMonitored = true
         }
 
-        if (reason == null && BlockLogic.isLimitedByPolicy(pkg, state)) {
+        if (reason == null && BlockLogic.isLimitedByPolicy(pkg, state, dynamicAllowedPackages)) {
             isMonitored = true
             if (UsageStatsHelper.hasUsageAccess(this)) {
                 val used = usageTodayMillis(pkg)
-                if (BlockLogic.shouldBlockForDailyLimit(pkg, state, used)) {
+                if (BlockLogic.shouldBlockForDailyLimit(pkg, state, used, dynamicAllowedPackages)) {
                     reason = BlockReason.DAILY_LIMIT
                 }
             }
@@ -310,25 +382,49 @@ class BlockAccessibilityService : AccessibilityService() {
     private fun detectReelScreen(pkg: String): Boolean? {
         if (BlockLogic.isFullReelsApp(pkg)) return true
         val root = rootInActiveWindow ?: return null
-        if (root.packageName?.toString() != pkg) return null
+        if (root.packageName?.toString() != pkg) {
+            recycleNode(root)
+            return null
+        }
         var visited = 0
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
-        while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
-            val node = queue.removeFirst()
-            visited += 1
-            val id = node.viewIdResourceName
-            if (id != null) {
-                val name = id.substringAfterLast('/').lowercase(Locale.US)
-                if (REEL_ID_MARKERS.any { marker -> name.contains(marker) }) return true
+        var found = false
+        try {
+            while (queue.isNotEmpty() && visited < MAX_TREE_NODES) {
+                val node = queue.removeFirst()
+                visited += 1
+                val id = node.viewIdResourceName
+                if (id != null) {
+                    val name = id.substringAfterLast('/').lowercase(Locale.US)
+                    if (REEL_ID_MARKERS.any { marker -> name.contains(marker) }) {
+                        found = true
+                        if (node !== root) recycleNode(node)
+                        break
+                    }
+                }
+                val children = node.childCount
+                for (i in 0 until children) {
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    queue.add(child)
+                }
+                if (node !== root) recycleNode(node)
             }
-            val children = node.childCount
-            for (i in 0 until children) {
-                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                queue.add(child)
+        } finally {
+            while (queue.isNotEmpty()) {
+                val remaining = queue.removeFirst()
+                if (remaining !== root) recycleNode(remaining)
             }
+            recycleNode(root)
         }
-        return false
+        return found
+    }
+
+    @Suppress("DEPRECATION")
+    private fun recycleNode(node: AccessibilityNodeInfo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            runCatching { node.recycle() }
+        }
     }
 
     private fun showOverlay(reason: BlockReason, pkg: String, state: AppState) {
@@ -337,11 +433,11 @@ class BlockAccessibilityService : AccessibilityService() {
             overlayView = null
         }
         if (!Settings.canDrawOverlays(this)) {
-            // No overlay permission: send the user home instead, but never in a fast loop.
+            // No overlay permission: send the user home once with a cooldown, never in a loop.
             val now = SystemClock.elapsedRealtime()
-            if (now - lastHomeFallbackAt > 800L) {
+            if (now - lastHomeFallbackAt > HOME_FALLBACK_COOLDOWN_MS) {
                 lastHomeFallbackAt = now
-                runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }
+                leaveToHome(pkg)
             }
             return
         }
@@ -349,6 +445,46 @@ class BlockAccessibilityService : AccessibilityService() {
         bindOverlay(view, reason, pkg, state)
         overlayReason = reason
         overlayPackage = pkg
+        view.requestFocus()
+    }
+
+    private fun leaveToHome(blockedPkg: String? = overlayPackage ?: currentPackage.takeIf { it.isNotEmpty() }) {
+        suppressTemporarily(blockedPkg)
+        clearActiveBlockState()
+        val performed = runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }.getOrDefault(false)
+        if (!performed) {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            runCatching { startActivity(homeIntent) }
+        }
+    }
+
+    private fun openStill(blockedPkg: String? = overlayPackage ?: currentPackage.takeIf { it.isNotEmpty() }) {
+        suppressTemporarily(blockedPkg)
+        clearActiveBlockState()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        }
+        val started = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            leaveToHome(blockedPkg)
+        }
+    }
+
+    private fun suppressTemporarily(pkg: String?) {
+        if (!pkg.isNullOrEmpty() && pkg != packageName) {
+            suppressedPackage = pkg
+            suppressedUntilElapsed = SystemClock.elapsedRealtime() + SUPPRESS_AFTER_DISMISS_MS
+        }
     }
 
     private fun ensureOverlayView(): View? {
@@ -356,26 +492,51 @@ class BlockAccessibilityService : AccessibilityService() {
         val view = runCatching {
             LayoutInflater.from(this).inflate(R.layout.overlay_block, null)
         }.getOrNull() ?: return null
-        view.findViewById<View>(R.id.block_home).setOnClickListener {
-            hideOverlay()
-            runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }
+
+        val content = view.findViewById<View>(R.id.block_content)
+        val density = resources.displayMetrics.density
+        val baseH = (32f * density).toInt()
+        val baseV = (48f * density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            content.setPadding(
+                baseH + bars.left,
+                baseV + bars.top,
+                baseH + bars.right,
+                baseV + bars.bottom
+            )
+            insets
         }
-        view.findViewById<View>(R.id.block_open).setOnClickListener {
-            hideOverlay()
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                )
+
+        val backKeyListener = View.OnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                leaveToHome()
+                true
+            } else {
+                false
             }
-            runCatching { startActivity(intent) }
         }
+        val homeButton = view.findViewById<View>(R.id.block_home)
+        val openButton = view.findViewById<View>(R.id.block_open)
+        view.setOnKeyListener(backKeyListener)
+        homeButton.setOnKeyListener(backKeyListener)
+        openButton.setOnKeyListener(backKeyListener)
+
+        homeButton.setOnClickListener {
+            leaveToHome()
+        }
+        openButton.setOnClickListener {
+            openStill()
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -441,10 +602,22 @@ class BlockAccessibilityService : AccessibilityService() {
     private companion object {
         const val STATE_TTL_MS = 800L
         const val USAGE_CACHE_MS = 4000L
+        const val SYSTEM_REFRESH_MS = 60_000L
         const val REEL_CHECK_GAP_MS = 500L
         const val REEL_OPEN_COOLDOWN_MS = 8000L
         const val REEL_SWIPE_COOLDOWN_MS = 1600L
+        const val SUPPRESS_AFTER_DISMISS_MS = 2500L
+        const val HOME_FALLBACK_COOLDOWN_MS = 1200L
         const val MAX_TREE_NODES = 300
+
+        val OVERLAY_CLASS_NAMES = setOf(
+            "ScrollView",
+            "LinearLayout",
+            "FrameLayout",
+            "TextView",
+            "ImageView",
+            "View"
+        )
 
         val REEL_ID_MARKERS = listOf(
             "reel_recycler",

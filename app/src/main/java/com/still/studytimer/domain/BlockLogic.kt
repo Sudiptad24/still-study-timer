@@ -36,8 +36,13 @@ object BlockLogic {
         // System UI, settings, launchers and installers
         "com.android.systemui", "com.android.settings", "com.android.launcher", "com.android.launcher3",
         "com.google.android.apps.nexuslauncher", "com.samsung.android.app.launcher",
-        "com.sec.android.app.launcher", "com.miui.home", "com.oppo.launcher",
-        "com.huawei.android.launcher", "com.android.permissioncontroller",
+        "com.sec.android.app.launcher", "com.miui.home", "com.mi.android.globallauncher",
+        "com.oppo.launcher", "com.coloros.launcher", "com.oplus.launcher",
+        "com.bbk.launcher2", "com.vivo.launcher", "com.huawei.android.launcher",
+        "com.hihonor.android.launcher", "com.motorola.launcher3", "com.nothing.launcher",
+        "net.oneplus.launcher", "com.oneplus.launcher", "com.asus.launcher",
+        "com.transsion.hilauncher", "com.transsion.XOSLauncher", "com.transsion.itel.launcher",
+        "com.teslacoilsw.launcher", "com.android.permissioncontroller",
         "com.google.android.permissioncontroller", "com.android.packageinstaller",
         "com.google.android.packageinstaller", "com.android.providers.downloads",
         "com.android.documentsui", "com.google.android.documentsui", "android", "com.android.bluetooth"
@@ -94,31 +99,47 @@ object BlockLogic {
         return endAt > nowElapsed
     }
 
-    fun isAllowedDuringFocus(packageName: String, allowedApps: List<String>, ownPackage: String): Boolean =
+    fun isAllowedDuringFocus(
+        packageName: String,
+        allowedApps: List<String>,
+        ownPackage: String,
+        extraAllowed: Set<String> = emptySet()
+    ): Boolean =
         packageName == ownPackage ||
             packageName in EMERGENCY_AND_SYSTEM_PACKAGES ||
+            packageName in extraAllowed ||
             packageName in allowedApps
 
     fun isFocusBlocked(
         packageName: String,
         state: AppState,
         ownPackage: String,
-        nowElapsed: Long
+        nowElapsed: Long,
+        extraAllowed: Set<String> = emptySet()
     ): Boolean {
         if (packageName == ownPackage) return false
         if (!isFocusActive(state, nowElapsed)) return false
-        return !isAllowedDuringFocus(packageName, state.blocker.allowedApps, ownPackage)
+        return !isAllowedDuringFocus(packageName, state.blocker.allowedApps, ownPackage, extraAllowed)
     }
 
-    fun isLimitedByPolicy(packageName: String, state: AppState): Boolean {
+    fun isLimitedByPolicy(
+        packageName: String,
+        state: AppState,
+        extraAllowed: Set<String> = emptySet()
+    ): Boolean {
         val blocker = state.blocker
         if (!blocker.enabled || !blocker.dailyLimitEnabled) return false
-        if (packageName in EMERGENCY_AND_SYSTEM_PACKAGES) return false
+        if (packageName in EMERGENCY_AND_SYSTEM_PACKAGES || packageName in extraAllowed) return false
         return packageName in blocker.limitedApps
     }
 
-    fun shouldBlockForDailyLimit(packageName: String, state: AppState, usedMillisToday: Long): Boolean {
-        if (!isLimitedByPolicy(packageName, state)) return false
+    fun shouldBlockForDailyLimit(
+        packageName: String,
+        state: AppState,
+        usedMillisToday: Long,
+        extraAllowed: Set<String> = emptySet()
+    ): Boolean {
+        if (!isLimitedByPolicy(packageName, state, extraAllowed)) return false
         val limitMillis = state.blocker.dailyLimitMinutes.coerceAtLeast(1) * 60_000L
         return usedMillisToday >= limitMillis
     }

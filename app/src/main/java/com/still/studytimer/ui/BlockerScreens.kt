@@ -1225,14 +1225,20 @@ private fun AppPickerRow(
 
 private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
     val pm = context.packageManager
-    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrDefault(emptyList())
+    val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    val homePackages = runCatching {
+        pm.queryIntentActivities(homeIntent, 0).mapNotNull { it.activityInfo?.packageName }.toSet()
+    }.getOrDefault(emptySet())
     val own = context.packageName
     return resolved.asSequence()
         .mapNotNull { info ->
             val activityInfo = info.activityInfo ?: return@mapNotNull null
             val pkg = activityInfo.packageName
-            if (pkg == own || pkg in BlockLogic.EMERGENCY_AND_SYSTEM_PACKAGES) return@mapNotNull null
+            if (pkg == own || pkg in BlockLogic.EMERGENCY_AND_SYSTEM_PACKAGES || pkg in homePackages) {
+                return@mapNotNull null
+            }
             val label = runCatching { info.loadLabel(pm).toString() }
                 .getOrNull()
                 ?.trim()

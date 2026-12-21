@@ -162,4 +162,43 @@ class BlockLogicTest {
         assertTrue(BlockLogic.isReelApp("com.zhiliaoapp.musically"))
         assertFalse(BlockLogic.isReelApp("com.example.notes"))
     }
+
+    @Test
+    fun extraAllowed_keepsDynamicHomeLaunchersAlwaysUnblocked() {
+        val customLauncher = "com.custom.myhome"
+        val focus = focusState()
+        assertTrue(BlockLogic.isFocusBlocked(customLauncher, focus, own, nowElapsed = 5_000L))
+        assertFalse(
+            BlockLogic.isFocusBlocked(
+                customLauncher,
+                focus,
+                own,
+                nowElapsed = 5_000L,
+                extraAllowed = setOf(customLauncher)
+            )
+        )
+
+        val limited = AppState(
+            blocker = BlockerSettings(
+                enabled = true,
+                dailyLimitEnabled = true,
+                dailyLimitMinutes = 30,
+                limitedApps = listOf(customLauncher)
+            )
+        )
+        assertFalse(
+            BlockLogic.shouldBlockForDailyLimit(
+                customLauncher,
+                limited,
+                usedMillisToday = 60 * 60_000L,
+                extraAllowed = setOf(customLauncher)
+            )
+        )
+        // Common OEM launchers are also always allowed.
+        assertFalse(BlockLogic.isFocusBlocked("com.oplus.launcher", focus, own, nowElapsed = 5_000L))
+        assertFalse(BlockLogic.isFocusBlocked("com.coloros.launcher", focus, own, nowElapsed = 5_000L))
+        assertFalse(BlockLogic.isFocusBlocked("com.mi.android.globallauncher", focus, own, nowElapsed = 5_000L))
+        assertFalse(BlockLogic.isFocusBlocked("com.bbk.launcher2", focus, own, nowElapsed = 5_000L))
+        assertFalse(BlockLogic.isFocusBlocked("com.transsion.XOSLauncher", focus, own, nowElapsed = 5_000L))
+    }
 }
